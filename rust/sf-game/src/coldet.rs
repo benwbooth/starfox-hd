@@ -754,6 +754,8 @@ impl Game {
         // Step 1: `init_strats_ram_l` walks ALL active objects, including
         // colldisable proxy objects. It mirrors collide -> Lcollide before
         // clearing collide/collobjptr and seeds collcount on a fresh pair.
+        // `Lcollide` is consumed by the strategy dispatcher; the reset pass
+        // only sets it when `collide` was present and never clears it.
         let mut active = Vec::new();
         let mut cur = self.objs.active_head;
         while let Some(idx) = cur {
@@ -765,7 +767,6 @@ impl Game {
             if al.sflags & ASF_COLLIDE != 0 {
                 al.sflags2 |= ASF2_LCOLLIDE;
             } else {
-                al.sflags2 &= !ASF2_LCOLLIDE;
                 // ROM init_strats_ram_l (COLDET.ASM:172-182): an object that is
                 // NOT already colliding gets `al_collcount = 1` each frame
                 // (`s_set_alvar B,x,al_collcount,#1`). This is what makes the
@@ -1029,13 +1030,28 @@ impl Game {
 #[cfg(test)]
 mod tests {
     use super::{object_collision_hit, ColEntry, PCBOX_HF_LWING, SHAPE_PILLAR3};
-    use crate::alien::Alien;
+    use crate::alien::{Alien, ASF2_LCOLLIDE};
+    use crate::Game;
 
     const SHAPE_ENEMY_LASER: u16 = 478;
     const PILLAR_POSITION: (i16, i16, i16) = (400, 0, -28_533);
     const CORNERIA_LASER_POSITION: (i16, i16, i16) = (752, -192, -28_644);
     const LASER_EXTENTS: (i16, i16, i16) = (8, 8, 120);
     const PILLAR_HEADER_EXTENTS: (i16, i16, i16) = (480, 480, 48);
+
+    #[test]
+    fn collision_reset_leaves_last_collision_for_strategy_dispatch() {
+        let mut game = Game::new();
+        let object = game.objs.alloc().expect("object");
+        game.objs.aliens[usize::from(object)].sflags2 |= ASF2_LCOLLIDE;
+
+        game.coldet_run();
+
+        assert_ne!(
+            game.objs.aliens[usize::from(object)].sflags2 & ASF2_LCOLLIDE,
+            0
+        );
+    }
 
     fn entry(alien: u16, extents: (i16, i16, i16)) -> ColEntry {
         ColEntry {

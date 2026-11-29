@@ -1,0 +1,269 @@
+name: Build installers
+
+# Automatic builds are disabled until the Actions minutes reset in November;
+# restore the push/pull_request triggers below to turn them back on.
+on:
+  workflow_dispatch:
+  # push:
+  #   branches: [master]
+  #   tags: ['v*']
+  #   paths: ['.github/**', 'packaging/**', 'rust/**']
+  # pull_request:
+  #   paths: ['.github/**', 'packaging/**', 'rust/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installers-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_VERSION: '1.94.1'
+  CARGO_PROFILE_RELEASE_DEBUG: '0'
+  CARGO_PROFILE_RELEASE_STRIP: debuginfo
+
+jobs:
+  metadata:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      repository: ${{ steps.meta.outputs.repository }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - id: meta
+        env:
+          DISTRIBUTION_REPOSITORY: ${{ vars.DISTRIBUTION_REPOSITORY }}
+        run: python3 packaging/release_metadata.py
+      - name: Validate packaging source
+        run: |
+          python3 -m unittest discover -s packaging/tests -v
+          bash -n packaging/macos/build-dmg.sh
+          bash -n packaging/linux/flatpak/build-flatpak.sh
+
+  build:
+    needs: metadata
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            platform: linux
+            arch: x86_64
+          - os: windows-2022
+            platform: windows
+            arch: x86_64
+          - os: macos-15
+            platform: macos
+            arch: arm64
+          - os: macos-15-intel
+            platform: macos
+            arch: x86_64
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
+      RELEASE_REPOSITORY: ${{ needs.metadata.outputs.repository }}
+      MACOSX_DEPLOYMENT_TARGET: '11.0'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      # The current renderer includes a small set of source-reference assets.
+      # Fetch an immutable revision; never require/upload a ROM in CI.
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: Sunlitspace542/ultrastarfox
+          ref: 4feef5375dcbed4c04339e5e225a54b890e4abfb
+          path: reference/ultrastarfox
+          persist-credentials: false
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup default "$RUST_VERSION"
+      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+          key: release-${{ matrix.os }}-${{ env.RUST_VERSION }}-${{ hashFiles('rust/Cargo.lock') }}
+      - name: Linux build and packaging dependencies
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build pkg-config libasound2-dev libpulse-dev libudev-dev libdbus-1-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libwayland-dev libxkbcommon-dev libdecor-0-dev libdrm-dev libgbm-dev libegl1-mesa-dev libvulkan-dev zsync squashfs-tools desktop-file-utils
+      - name: Windows packaging tools
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          choco install nsis --version=3.11 -y --no-progress
+          "$env:USERPROFILE\.dotnet\tools" >> $env:GITHUB_PATH
+          "C:\Program Files (x86)\NSIS" >> $env:GITHUB_PATH
+          python -m pip install Pillow==11.3.0
+      - name: Build both games with embedded SDL
+        working-directory: rust
+        run: cargo build --locked --release -p sf-app --no-default-features --features bundled-sdl --bins
+      - name: Unit tests without retail assets
+        working-directory: rust
+        run: cargo test --locked -p sf-app --no-default-features --features bundled-sdl --bins
+      - name: Verify separate executable entry points
+        run: |
+          rust/target/release/starfox1-hd --version
+          rust/target/release/starfox2-hd --version
+      - name: Package Windows
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          python packaging/windows/make-icons.py
+          ./packaging/windows/build.ps1 -BinaryDir rust/target/release -Version $env:RELEASE_VERSION -OutputDir dist -Icon packaging/windows/starfox-hd.ico -Icon2 packaging/windows/starfox2-hd.ico
+      - name: Package macOS
+        if: matrix.platform == 'macos'
+        env:
+          TARGET_ARCH: ${{ matrix.arch }}
+          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+        run: bash packaging/macos/ci-package.sh
+      - name: Package self-updating AppImages and portable binaries
+        if: matrix.platform == 'linux'
+        run: |
+          python3 packaging/linux/build-appimages.py --binary-dir rust/target/release --output-dir dist --version "$RELEASE_VERSION" --repository "$RELEASE_REPOSITORY" --icon rust/sf-app/assets/starfox-hd.png --icon2 rust/sf-app/assets/starfox2-hd.png
+      - name: Preserve Linux binaries for Flatpak
+        if: matrix.platform == 'linux'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: linux-native
+          path: |
+            rust/target/release/starfox1-hd
+            rust/target/release/starfox2-hd
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: installers-${{ matrix.platform }}-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+
+  flatpak:
+    needs: [metadata, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
+      REPO_URL: ${{ vars.FLATPAK_REPO_URL }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: linux-native
+          path: binaries
+      - name: Install Flatpak SDK and runtime
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak ostree gnupg
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y --noninteractive flathub org.freedesktop.Platform//25.08 org.freedesktop.Sdk//25.08
+      - name: Build repository and bundle
+        env:
+          SIGNING_KEY: ${{ secrets.FLATPAK_GPG_PRIVATE_KEY }}
+          SIGNING_KEY_ID: ${{ vars.FLATPAK_GPG_KEY_ID }}
+          RELEASE_TAG: ${{ needs.metadata.outputs.tag }}
+        run: |
+          export GNUPGHOME
+          GNUPGHOME=$(mktemp -d)
+          chmod 700 "$GNUPGHOME"
+          trap 'rm -rf "$GNUPGHOME"' EXIT
+          args=()
+          if [ -n "$SIGNING_KEY" ]; then
+            printf '%s' "$SIGNING_KEY" | gpg --batch --import
+            : "${SIGNING_KEY_ID:?Set FLATPAK_GPG_KEY_ID}"
+            args+=(--gpg-key "$SIGNING_KEY_ID")
+          fi
+          if [ -n "$REPO_URL" ]; then args+=(--repo-url "$REPO_URL"); fi
+          if [ -n "$RELEASE_TAG" ]; then args+=(--release); fi
+          chmod +x binaries/starfox1-hd binaries/starfox2-hd
+          bash packaging/linux/flatpak/build-flatpak.sh --version "$RELEASE_VERSION" --binary-dir binaries --output-dir dist --icon rust/sf-app/assets/starfox-hd.png --icon2 rust/sf-app/assets/starfox2-hd.png "${args[@]}"
+          tar -C dist -czf dist/flatpak-repository.tar.gz flatpak-repo
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: installers-flatpak
+          path: |
+            dist/*.flatpak
+            dist/*.flatpakrepo
+            dist/flatpak-repository.tar.gz
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [metadata, build, flatpak]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
+      RELEASE_REPOSITORY: ${{ needs.metadata.outputs.repository }}
+      RELEASE_TAG: ${{ needs.metadata.outputs.tag }}
+      GH_TOKEN: ${{ secrets.DISTRIBUTION_TOKEN || github.token }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: installers-*
+          path: dist
+          merge-multiple: true
+      - name: Generate checksum-pinned Homebrew cask and publish release
+        run: |
+          ruby packaging/macos/generate-cask.rb --version "$RELEASE_VERSION" --repo "$RELEASE_REPOSITORY" --arm64-sha "$(sha256sum "dist/StarFoxHD-$RELEASE_VERSION-macos-arm64.dmg" | cut -d' ' -f1)" --intel-sha "$(sha256sum "dist/StarFoxHD-$RELEASE_VERSION-macos-x86_64.dmg" | cut -d' ' -f1)" --output dist/starfox-hd.rb
+          (cd dist && sha256sum -- * > SHA256SUMS.txt)
+          gh release create "$RELEASE_TAG" --repo "$RELEASE_REPOSITORY" --title "Star Fox HD $RELEASE_VERSION" --notes-file packaging/RELEASE-NOTES.md dist/*
+
+  pages:
+    if: startsWith(github.ref, 'refs/tags/') && vars.PUBLISH_FLATPAK_REPO == 'true'
+    needs: [metadata, release]
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+      contents: read
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: installers-*
+          path: downloads
+          merge-multiple: true
+      - name: Prepare signed repository site
+        env:
+          RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
+          RELEASE_REPOSITORY: ${{ needs.metadata.outputs.repository }}
+        run: |
+          mkdir -p site
+          tar -xzf downloads/flatpak-repository.tar.gz -C site
+          cp downloads/*.flatpakrepo site/
+          python3 packaging/prepare-site.py site "$RELEASE_REPOSITORY" "$RELEASE_VERSION"
+      - uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5.0.0
+      - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3.0.1
+        with:
+          path: site
+      - id: deployment
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4.0.5

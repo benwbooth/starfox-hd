@@ -1,22 +1,23 @@
-//! Star Fox HD — Rust application shell (the RIIR integration binary).
-//!
-//! Port (C oracle): `src/main.c` — SDL init, GL 3.3 core context, fixed
-//! source-timed tick accumulator with render interpolation, SF_STATE_DUMP.
-//! Game-side state machine and frame-input producers live in
-//! `sf_game::shell`; rendering in `sf_render`; audio in `sf_audio`.
-//!
-//! Extra env knobs (not in the C build, used by the smoke tests):
-//! - `SF_MAX_TICKS=<n>`  exit after n game ticks
-//! - `SF_HIDDEN=1`       create the window hidden (headless-ish CI runs)
-//! - `SF_FAST_FORWARD=1` run fixed ticks without wall-clock pacing (tests)
-//! - `SF2_AUTOPLAY_PAUSE_AFTER_SORTIES=<n>` hold a reached map for capture
-//! - `SF_DUMP_PPM=<path>` write one RGB PPM frame readback (at tick
-//!   `SF_DUMP_PPM_TICK`, default 220).
+// Star Fox HD — Rust application shell (the RIIR integration binary).
+//
+// Port (C oracle): `src/main.c` — SDL init, GL 3.3 core context, fixed
+// source-timed tick accumulator with render interpolation, SF_STATE_DUMP.
+// Game-side state machine and frame-input producers live in
+// `sf_game::shell`; rendering in `sf_render`; audio in `sf_audio`.
+//
+// Extra env knobs (not in the C build, used by the smoke tests):
+// - `SF_MAX_TICKS=<n>`  exit after n game ticks
+// - `SF_HIDDEN=1`       create the window hidden (headless-ish CI runs)
+// - `SF_FAST_FORWARD=1` run fixed ticks without wall-clock pacing (tests)
+// - `SF2_AUTOPLAY_PAUSE_AFTER_SORTIES=<n>` hold a reached map for capture
+// - `SF_DUMP_PPM=<path>` write one RGB PPM frame readback (at tick
+//   `SF_DUMP_PPM_TICK`, default 220).
 
 mod app_icon;
 mod audio;
 mod config;
 mod input;
+mod rom;
 mod statedump;
 
 use std::path::{Path, PathBuf};
@@ -620,7 +621,7 @@ fn to_render_state(code: u8) -> RenderState {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SelectedGame {
+pub(crate) enum SelectedGame {
     StarFox,
     StarFox2,
 }
@@ -632,16 +633,33 @@ struct CliArgs {
     game: SelectedGame,
     rom_path: Option<PathBuf>,
     save_path: PathBuf,
+    managed_install: bool,
 }
 
 fn parse_args() -> CliArgs {
+    let executable = std::env::current_exe().ok();
+    let executable_name = executable
+        .as_deref()
+        .and_then(Path::file_stem)
+        .and_then(|name| name.to_str())
+        .unwrap_or("starfox-hd-rs");
+    let managed_install = matches!(executable_name, "starfox1-hd" | "starfox2-hd");
     let mut args = CliArgs {
-        config_path: PathBuf::from("starfox.ini"),
+        config_path: if managed_install {
+            rom::user_data_dir().join("starfox.ini")
+        } else {
+            PathBuf::from("starfox.ini")
+        },
         asset_root: None,
         shader_dir: None,
-        game: SelectedGame::StarFox,
+        game: default_game_for_executable(executable_name),
         rom_path: None,
-        save_path: PathBuf::from(DEFAULT_STAR_FOX_2_SAVE_PATH),
+        save_path: if managed_install {
+            rom::user_data_dir().join(DEFAULT_STAR_FOX_2_SAVE_PATH)
+        } else {
+            PathBuf::from(DEFAULT_STAR_FOX_2_SAVE_PATH)
+        },
+        managed_install,
     };
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
@@ -674,14 +692,26 @@ fn parse_args() -> CliArgs {
             }
             "--help" | "-h" => {
                 println!(
-                    "Star Fox HD\n\n  --game sf1|sf2      select game (default sf1)\n  --sf2               shorthand for --game sf2\n  --rom PATH           SF2 retail ROM path\n  --save PATH          SF2 campaign-progress file\n  --config PATH        configuration file\n  --asset-root PATH    renderer asset root\n  --shader-dir PATH    load shaders from disk"
+                    "Star Fox HD\n\n  --game sf1|sf2      select game\n  --sf2               shorthand for --game sf2\n  --rom PATH           retail ROM path to import\n  --save PATH          SF2 campaign-progress file\n  --config PATH        configuration file\n  --asset-root PATH    renderer asset root\n  --shader-dir PATH    load shaders from disk\n  --version            print version"
                 );
+                std::process::exit(0);
+            }
+            "--version" => {
+                println!("{}", env!("CARGO_PKG_VERSION"));
                 std::process::exit(0);
             }
             other => eprintln!("Unknown argument: {other}"),
         }
     }
     args
+}
+
+fn default_game_for_executable(name: &str) -> SelectedGame {
+    if name == "starfox2-hd" {
+        SelectedGame::StarFox2
+    } else {
+        SelectedGame::StarFox
+    }
 }
 
 fn write_ppm(path: &str, w: i32, h: i32, rgb: &[u8]) {
@@ -761,10 +791,10 @@ fn save_sf2_progress(path: &Path, progress: sf2_game::CampaignProgress) -> bool 
     }
 }
 
-fn load_sf2(cli: &CliArgs) -> sf2_game::Game {
-    let rom_path = cli
-        .rom_path
-        .clone()
+fn load_sf2(cli: &CliArgs, imported_rom: Option<&Path>) -> sf2_game::Game {
+    let rom_path = imported_rom
+        .map(PathBuf::from)
+        .or_else(|| cli.rom_path.clone())
         .unwrap_or_else(|| PathBuf::from("Star Fox 2 (USA, Europe).sfc"));
     let rom = std::fs::read(&rom_path).unwrap_or_else(|error| {
         eprintln!(
@@ -800,11 +830,17 @@ fn load_sf2(cli: &CliArgs) -> sf2_game::Game {
 fn main() {
     let cli = parse_args();
     let cfg = Config::load(&cli.config_path);
-    let mut sf2 = (cli.game == SelectedGame::StarFox2).then(|| load_sf2(&cli));
-    let mut saved_sf2_progress = sf2.as_ref().map(|game| game.state().progress);
 
     // --- SDL init (main.c Init) ---
-    app_icon::configure_identity();
+    if cli.managed_install {
+        app_icon::configure_identity_for(if cli.game == SelectedGame::StarFox2 {
+            "io.github.benwbooth.starfox-hd.SF2"
+        } else {
+            app_icon::APPLICATION_ID
+        });
+    } else {
+        app_icon::configure_identity();
+    }
     let sdl = match sdl3::init() {
         Ok(s) => s,
         Err(e) => {
@@ -813,6 +849,52 @@ fn main() {
         }
     };
     let video = sdl.video().expect("SDL video subsystem");
+
+    if cli.managed_install {
+        let asset_dir = cli
+            .asset_root
+            .clone()
+            .unwrap_or_else(|| cfg.asset_root())
+            .join("data");
+        if !asset_dir.is_dir() {
+            let message = format!(
+                "Star Fox HD cannot start because its renderer assets are missing:\n\n{}\n\nThis release currently does not include the required data/ asset import tool. Supply a complete asset directory with --asset-root, then try again.",
+                asset_dir.display()
+            );
+            eprintln!("{message}");
+            let _ = sdl3::messagebox::show_simple_message_box(
+                sdl3::messagebox::MessageBoxFlag::ERROR,
+                "Star Fox HD setup required",
+                &message,
+                None,
+            );
+            std::process::exit(1);
+        }
+    }
+    let imported_rom = if cli.managed_install {
+        match rom::ensure_rom(&sdl, cli.game, cli.rom_path.as_deref()) {
+            Ok(Some(path)) => Some(path),
+            Ok(None) => {
+                println!("ROM selection canceled; exiting.");
+                return;
+            }
+            Err(error) => {
+                eprintln!("ROM setup failed: {error}");
+                let _ = sdl3::messagebox::show_simple_message_box(
+                    sdl3::messagebox::MessageBoxFlag::ERROR,
+                    "Star Fox HD ROM setup failed",
+                    &error,
+                    None,
+                );
+                std::process::exit(1);
+            }
+        }
+    } else {
+        None
+    };
+    let mut sf2 =
+        (cli.game == SelectedGame::StarFox2).then(|| load_sf2(&cli, imported_rom.as_deref()));
+    let mut saved_sf2_progress = sf2.as_ref().map(|game| game.state().progress);
 
     let hidden = std::env::var("SF_HIDDEN")
         .map(|v| v == "1")
@@ -843,7 +925,14 @@ fn main() {
         }
     };
 
-    app_icon::apply(&mut window);
+    app_icon::apply_for(
+        &mut window,
+        if cli.game == SelectedGame::StarFox2 {
+            "io.github.benwbooth.starfox-hd.SF2"
+        } else {
+            app_icon::APPLICATION_ID
+        },
+    );
 
     // wgpu renders into the SDL3 window's surface via raw-window-handle.
     // SAFETY: `window` outlives `gpu` (drop order is reverse of declaration),
@@ -1707,5 +1796,21 @@ mod tests {
                 Sf2MissionBackdrop::AstropolisVoid
             );
         }
+    }
+
+    #[test]
+    fn game_binaries_have_distinct_defaults() {
+        assert_eq!(
+            default_game_for_executable("starfox1-hd"),
+            SelectedGame::StarFox
+        );
+        assert_eq!(
+            default_game_for_executable("starfox2-hd"),
+            SelectedGame::StarFox2
+        );
+        assert_eq!(
+            default_game_for_executable("starfox-hd-rs"),
+            SelectedGame::StarFox
+        );
     }
 }

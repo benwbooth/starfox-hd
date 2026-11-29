@@ -1635,8 +1635,18 @@ impl Ui {
             let y0 = logical_bottom * self.scale;
             let x1 = x0 + self.scale;
             let y1 = y0 + self.scale;
-            self.quad_px(gpu, [color[0], color[1], color[2], 1.0],
-                x0, y0, x1, y0, x1, y1, x0, y1);
+            self.quad_px(
+                gpu,
+                [color[0], color[1], color[2], 1.0],
+                x0,
+                y0,
+                x1,
+                y0,
+                x1,
+                y1,
+                x0,
+                y1,
+            );
         }
     }
 

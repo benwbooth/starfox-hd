@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Star Fox HD"
+           Manufacturer="Star Fox HD contributors"
+           Version="$(var.Version)"
+           UpgradeCode="D4D8E5D9-9E4F-4C95-8E8A-0D6B6D4E7A31"
+           Scope="perUser">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Star Fox HD is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Icon Id="StarFoxHD.ico" SourceFile="$(var.IconPath)" />
+    <Icon Id="StarFox2HD.ico" SourceFile="$(var.Icon2Path)" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="INSTALLFOLDER" Name="Programs">
+        <Directory Id="APPFOLDER" Name="Star Fox HD">
+          <Directory Id="BIN_FOLDER" Name="bin" />
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="APP_MENU_FOLDER" Name="Star Fox HD" />
+    </StandardDirectory>
+
+    <Feature Id="MainFeature" Title="Star Fox HD" Level="1">
+      <Component Id="StarFox1Executable" Directory="BIN_FOLDER" Guid="0C1950D8-B56C-4F32-8B6A-2B02D5D0A101">
+        <File Id="StarFox1File" Source="$(var.BinaryDir)\starfox1-hd.exe" KeyPath="yes" />
+      </Component>
+      <Component Id="StarFox2Executable" Directory="BIN_FOLDER" Guid="0C1950D8-B56C-4F32-8B6A-2B02D5D0A102">
+        <File Id="StarFox2File" Source="$(var.BinaryDir)\starfox2-hd.exe" KeyPath="yes" />
+      </Component>
+      <Component Id="StartMenuShortcuts" Directory="APP_MENU_FOLDER" Guid="0C1950D8-B56C-4F32-8B6A-2B02D5D0A103">
+        <Shortcut Id="StarFox1Shortcut"
+                  Name="Star Fox HD"
+                  Target="[BIN_FOLDER]starfox1-hd.exe"
+                  WorkingDirectory="BIN_FOLDER"
+                  Icon="StarFoxHD.ico"
+                  Description="Play Star Fox HD">
+          <ShortcutProperty Key="System.AppUserModel.ID" Value="io.github.benwbooth.starfox-hd" />
+        </Shortcut>
+        <Shortcut Id="StarFox2Shortcut"
+                  Name="Star Fox 2 HD"
+                  Target="[BIN_FOLDER]starfox2-hd.exe"
+                  WorkingDirectory="BIN_FOLDER"
+                  Icon="StarFox2HD.ico"
+                  Description="Play Star Fox 2 HD">
+          <ShortcutProperty Key="System.AppUserModel.ID" Value="io.github.benwbooth.starfox-hd.SF2" />
+        </Shortcut>
+        <RemoveFolder Id="RemoveStartMenuFolder" On="uninstall" />
+        <RegistryValue Root="HKCU"
+                       Key="Software\io.github.benwbooth.starfox-hd"
+                       Name="Installed"
+                       Type="integer"
+                       Value="1"
+                       KeyPath="yes" />
+      </Component>
+    </Feature>
+  </Package>
+</Wix>

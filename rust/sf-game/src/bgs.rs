@@ -256,6 +256,11 @@ pub fn trans_swap(vars: &mut GameVars) -> BgRequestResult {
     if result.bg_change {
         do_bg_req(vars);
     }
+    if result.info {
+        if let Some(info) = sf_map::catalog::background_info(vars.currentbg) {
+            apply_background_info(vars, info);
+        }
+    }
     vars.bgflags &= !(BGF_RESTART | BGF_BG | BGF_INFO);
     result
 }
@@ -314,10 +319,12 @@ mod tests {
     #[test]
     fn trans_swap_drains_request_flags() {
         let mut vars = GameVars::init();
+        vars.currentbg = sf_map::catalog::background_id::ONE_ONE_OUTDOOR;
         vars.bgflags = BGF_BG | BGF_INFO | BGF_RESTART;
         let r = trans_swap(&mut vars);
         assert!(r.restart && r.bg_change && r.info);
         assert_eq!(vars.bgflags, 0);
+        assert_eq!(vars.shared.do_depth_rotation, 1);
         // Idle — nothing pending.
         let idle_result = trans_swap(&mut vars);
         assert_eq!(idle_result, BgRequestResult::default());

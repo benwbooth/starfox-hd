@@ -123,13 +123,12 @@ fn main() {
                 pending_game_frame + 1,
                 "Training presentation phase"
             );
-            let presentation_frame = if std::env::var_os("SF1_TRAINING_SCENE_PRESENTATION")
-                .is_some()
-            {
-                &pending_frame
-            } else {
-                &native.frame()
-            };
+            let presentation_frame =
+                if std::env::var_os("SF1_TRAINING_SCENE_PRESENTATION").is_some() {
+                    &pending_frame
+                } else {
+                    &native.frame()
+                };
             let mut source_scene = pending_frame.clone();
             if std::env::var_os("SF1_TRAINING_DIAGNOSTIC_PREVIOUS_BRIGHTNESS").is_some() {
                 source_scene.display_brightness = source_scene.display_brightness.saturating_sub(1);

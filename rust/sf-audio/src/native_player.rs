@@ -716,7 +716,10 @@ mod tests {
         let player = NativePlayer::new(&asset_dir);
         let state = player.inner.lock().unwrap();
         assert!(state.cache.contains_key(&effect_path));
-        assert!(state.cache.keys().all(|path| path.starts_with(&effects_dir)));
+        assert!(state
+            .cache
+            .keys()
+            .all(|path| path.starts_with(&effects_dir)));
         drop(state);
 
         // The runtime command must use the decoded clip, not reopen the file.

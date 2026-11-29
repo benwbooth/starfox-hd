@@ -53,6 +53,62 @@ pub struct ClipPlane {
     pub distance: i16,
 }
 
+/// A camera-space edge endpoint and its independently rounded signed plane
+/// distance. Zero is inside, exactly as in the original face classifier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClipVertex {
+    pub position: ShapeVertex,
+    pub distance: i16,
+}
+
+/// Original plane-crossing edge interpolation (`$01:F5AE`). Same-side edges
+/// emit no intersection. On-plane endpoints are not deduplicated.
+pub fn edge_intersection(first: ClipVertex, second: ClipVertex) -> Option<ShapeVertex> {
+    if (first.distance < 0) == (second.distance < 0) {
+        return None;
+    }
+    let first_weight = first.distance.wrapping_abs();
+    let second_weight = second.distance.wrapping_abs();
+    let denominator = first_weight.wrapping_add(second_weight);
+    let interpolate = |first: i16, second: i16| {
+        let numerator = (i32::from(first) * i32::from(second_weight))
+            .wrapping_add(i32::from(second) * i32::from(first_weight));
+        signed_word_quotient(numerator, denominator)
+    };
+    Some(ShapeVertex {
+        x: interpolate(first.position.x, second.position.x),
+        y: interpolate(first.position.y, second.position.y),
+        z: interpolate(first.position.z, second.position.z),
+    })
+}
+
+fn signed_word_quotient(numerator: i32, denominator: i16) -> i16 {
+    // The original restoring divider ($01:9049) produces sixteen quotient
+    // bits with a sixteen-bit remainder. Overflow is not host division
+    // followed by a cast: the shifted remainder also wraps on every step.
+    let magnitude = numerator.unsigned_abs();
+    let divisor = denominator.unsigned_abs();
+    let mut quotient = magnitude as u16;
+    let mut remainder = (magnitude >> 16) as u16;
+    let carry = quotient >> 15;
+    quotient <<= 1;
+    remainder = (remainder << 1) | carry;
+    for _ in 0..16 {
+        let fits = remainder >= divisor;
+        if fits {
+            remainder -= divisor;
+        }
+        let carry = quotient >> 15;
+        quotient = (quotient << 1) | u16::from(fits);
+        remainder = (remainder << 1) | carry;
+    }
+    if (numerator < 0) ^ (denominator < 0) {
+        quotient.wrapping_neg() as i16
+    } else {
+        quotient as i16
+    }
+}
+
 impl ClipPlane {
     /// Reconstruct one authored plane; do not normalize or negate a paired
     /// plane, since the opposing directions have distinct integer rounding.

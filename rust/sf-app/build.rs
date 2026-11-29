@@ -3,14 +3,16 @@
 // rust/sf-render/build.rs, but sf-app links SDL for real (binary + tests).
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    if let Ok(out) = std::process::Command::new("pkg-config")
-        .args(["--variable=libdir", "sdl3"])
-        .output()
-    {
-        if out.status.success() {
-            let libdir = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if !libdir.is_empty() {
-                println!("cargo:rustc-link-arg=-Wl,-rpath,{libdir}");
+    if cfg!(unix) && std::env::var_os("CARGO_FEATURE_SYSTEM_SDL").is_some() {
+        if let Ok(out) = std::process::Command::new("pkg-config")
+            .args(["--variable=libdir", "sdl3"])
+            .output()
+        {
+            if out.status.success() {
+                let libdir = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !libdir.is_empty() {
+                    println!("cargo:rustc-link-arg=-Wl,-rpath,{libdir}");
+                }
             }
         }
     }

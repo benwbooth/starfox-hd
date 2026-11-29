@@ -258,8 +258,7 @@ fn retail_bg2_vertical_offsets(
                 .peek16(
                     WORK_RAM
                         | (RETAIL_BG2_VERTICAL_OFFSETS
-                            + u32::try_from(column * 2)
-                                .expect("background offset address")),
+                            + u32::try_from(column * 2).expect("background offset address")),
                 )
                 .wrapping_sub(scroll)
                 .wrapping_sub(RETAIL_BG2_VERTICAL_ENABLE) as i16
@@ -429,8 +428,7 @@ fn retail_bitmap_pixel(machine: &RetailMachine, x: u8, y: u8) -> u8 {
         SOURCE_BITMAP_MODE_4BPP,
         "weapon capture source bitmap color depth"
     );
-    let layout = usize::from((screen_mode >> 5) & 1) * 2
-        + usize::from((screen_mode >> 2) & 1);
+    let layout = usize::from((screen_mode >> 5) & 1) * 2 + usize::from((screen_mode >> 2) & 1);
     assert_eq!(
         layout, SOURCE_BITMAP_LAYOUT_HEIGHT_192,
         "weapon capture source bitmap height"
@@ -660,8 +658,13 @@ fn main() {
             let frame = native.frame();
             if frame.gameframe == probe_game_frame {
                 println!(
-                    "native_presentation_scene frame={} view_pitch={} view_yaw={} player_turn={} player_roll={} player_x={} background_base={} horizontal_horizon={:?} fixed_view={:?}",
+                    "native_presentation_scene frame={} brightness={} forced_blank={} black_subtraction={} windowmode={} stayblack={} view_pitch={} view_yaw={} player_turn={} player_roll={} player_x={} background_base={} horizontal_horizon={:?} fixed_view={:?}",
                     frame.gameframe,
+                    frame.display_brightness,
+                    frame.display_forced_blank,
+                    frame.display_black_subtraction,
+                    frame.windowmode,
+                    frame.stayblack,
                     native.game.vars.strategy.view_pitch,
                     native.game.vars.strategy.view_yaw,
                     native.game.vars.strategy.player_turn_rotation,
@@ -673,7 +676,11 @@ fn main() {
                 );
                 scene = Some((
                     frame,
-                    native.draw_list().iter().map(support::render_entry).collect::<Vec<_>>(),
+                    native
+                        .draw_list()
+                        .iter()
+                        .map(support::render_entry)
+                        .collect::<Vec<_>>(),
                     support::native_source_projections(&native),
                     tick,
                 ));
@@ -682,14 +689,15 @@ fn main() {
                     scene.take().expect("native probe scene");
                 let target = [usize::from(probed_local_x), usize::from(probed_local_y)];
                 let target_offset = (target[1] * SOURCE_FRAME_WIDTH + target[0]) * 3;
-                let retail_probe = std::env::var_os("SF1_WEAPON_RETAIL_FRAME_DIR").map(|directory| {
-                    read_source_rgb_ppm(
-                        std::path::PathBuf::from(directory)
-                            .join(format!("retail-{}.ppm", scene.gameframe)),
-                        0,
-                    )
-                    .expect("read retail probe frame")
-                });
+                let retail_probe =
+                    std::env::var_os("SF1_WEAPON_RETAIL_FRAME_DIR").map(|directory| {
+                        read_source_rgb_ppm(
+                            std::path::PathBuf::from(directory)
+                                .join(format!("retail-{}.ppm", scene.gameframe)),
+                            0,
+                        )
+                        .expect("read retail probe frame")
+                    });
                 let samples = (-8..=8)
                     .map(|adjustment| {
                         let mut adjusted = frame.clone();
@@ -707,10 +715,8 @@ fn main() {
                             std::env::var_os("SF1_WEAPON_NATIVE_ADJUSTMENT_DUMP_DIR")
                         {
                             write_source_rgb_ppm(
-                                std::path::PathBuf::from(directory).join(format!(
-                                    "native-{}-{adjustment:+}.ppm",
-                                    scene.gameframe
-                                )),
+                                std::path::PathBuf::from(directory)
+                                    .join(format!("native-{}-{adjustment:+}.ppm", scene.gameframe)),
                                 &rgb,
                             )
                             .expect("write native adjustment probe");
@@ -765,11 +771,8 @@ fn main() {
                 let indices = renderer.source_bitmap_indices();
                 let owners = renderer.source_bitmap_owners();
                 let faces = renderer.source_bitmap_faces();
-                let neighborhood = source_x
-                    .saturating_sub(3)
-                    .max(SOURCE_BITMAP_LEFT)
-                    ..=(source_x + 3)
-                        .min(SOURCE_BITMAP_LEFT + SOURCE_BITMAP_WIDTH - 1);
+                let neighborhood = source_x.saturating_sub(3).max(SOURCE_BITMAP_LEFT)
+                    ..=(source_x + 3).min(SOURCE_BITMAP_LEFT + SOURCE_BITMAP_WIDTH - 1);
                 println!(
                     "native_source_pixel_probe local={},{} neighborhood={:?} vertical={:?} projections={:?}",
                     probed_local_x,
@@ -800,15 +803,18 @@ fn main() {
                 && native.frame().gameplay_entry_phase == GameplayEntryPhase::ActiveLevel
                 && native.game.vars.gameframe == probe_game_frame
             {
-                let draw_list: Vec<_> = native.draw_list().iter().map(support::render_entry).collect();
+                let draw_list: Vec<_> = native
+                    .draw_list()
+                    .iter()
+                    .map(support::render_entry)
+                    .collect();
                 let _ = support::render_playing_snapshot(
                     &native.frame(),
                     &[],
                     &draw_list,
                     &mut renderer,
                 );
-                let pixel = (usize::from(probed_local_y) + SOURCE_BITMAP_TOP)
-                    * SOURCE_FRAME_WIDTH
+                let pixel = (usize::from(probed_local_y) + SOURCE_BITMAP_TOP) * SOURCE_FRAME_WIDTH
                     + usize::from(probed_local_x)
                     + SOURCE_BITMAP_LEFT;
                 let probed_owner = native
@@ -932,12 +938,8 @@ fn main() {
             retail_draws_for_update = Some(retail_laser_draws(&retail));
             retail_scene_draws_for_update = Some(support::retail_source_draws(&retail));
             if bank_probe {
-                retail_bank_for_update = retail_bg2_vertical_offsets(&retail).map(|offsets| {
-                    (
-                        retail.peek16(WORK_RAM | RETAIL_PLROTZ) as i16,
-                        offsets,
-                    )
-                });
+                retail_bank_for_update = retail_bg2_vertical_offsets(&retail)
+                    .map(|offsets| (retail.peek16(WORK_RAM | RETAIL_PLROTZ) as i16, offsets));
             }
             retail_view_for_update = Some(Position(
                 retail.peek16(WORK_RAM | RETAIL_VIEW_POSITION_X) as i16,
@@ -951,12 +953,11 @@ fn main() {
                 retail_sound_cursor,
                 next_retail_sound_cursor,
             ));
-            let capture_projection =
-                (probe_projection
-                    || probe_objects
-                    || probe_polygons
-                    || probe_scanlines
-                    || probe_sprite_plots)
+            let capture_projection = (probe_projection
+                || probe_objects
+                || probe_polygons
+                || probe_scanlines
+                || probe_sprite_plots)
                 && native.game.vars.gameframe.wrapping_add(1) == probe_game_frame;
             let capture_pixel_writes = probe_pixel_writes
                 && native.game.vars.gameframe.wrapping_add(1) == probe_game_frame;
@@ -991,24 +992,25 @@ fn main() {
                     u8::try_from(probed_local_y).expect("probe local Y must fit source bitmap"),
                 );
             }
+            let reached_next_gameplay_boundary = retail
+                .tick_until_cpu_execution(next_input, RETAIL_DOSTRATS, max_video_frames)
+                .expect("next gameplay boundary");
             assert!(
-                retail
-                    .tick_until_cpu_execution(next_input, RETAIL_DOSTRATS, max_video_frames,)
-                    .expect("next gameplay boundary"),
+                reached_next_gameplay_boundary,
                 "retail did not reach the next gameplay update {tick}"
             );
             if capture_projection {
-                retail_projection_captures_for_update =
-                    Some(retail.take_gsu_execution_captures());
+                retail_projection_captures_for_update = Some(retail.take_gsu_execution_captures());
             }
             if capture_pixel_writes {
                 retail_pixel_write_captures_for_update =
                     Some(retail.take_gsu_pixel_write_captures());
             }
             let retail_ppu = retail.ppu_frame();
-            retail_horizontal_for_update = Some(std::array::from_fn::<_, SOURCE_FRAME_HEIGHT, _>(
-                |row| retail_ppu.scanline_bg_hofs[row][1] as i16,
-            ));
+            retail_horizontal_for_update =
+                Some(std::array::from_fn::<_, SOURCE_FRAME_HEIGHT, _>(|row| {
+                    retail_ppu.scanline_bg_hofs[row][1] as i16
+                }));
             retail_video_for_update = Some((retail.video_frame(), source_rgb(retail_ppu)));
         }
         if completed_raster_capture_enabled {
@@ -1071,8 +1073,7 @@ fn main() {
                 if previous_bank_offsets != Some(native_offsets) {
                     println!(
                         "corneria_bank game_frame={} player_roll={} offsets={native_offsets:?}",
-                        native.game.vars.gameframe,
-                        native_roll,
+                        native.game.vars.gameframe, native_roll,
                     );
                     previous_bank_offsets = Some(native_offsets);
                 }
@@ -1245,15 +1246,14 @@ fn main() {
                 return;
             }
             if probe_polygons && game_frame == probe_game_frame {
-                let target_position = if std::env::var_os("SF1_WEAPON_LASER_POLYGON_PROBE")
-                    .is_some()
-                {
-                    [-3, 7, 479]
-                } else if std::env::var_os("SF1_WEAPON_SHADOW_POLYGON_PROBE").is_some() {
-                    [0, 54, 166]
-                } else {
-                    TARGET_BUILDING_VIEW_POSITION
-                };
+                let target_position =
+                    if std::env::var_os("SF1_WEAPON_LASER_POLYGON_PROBE").is_some() {
+                        [-3, 7, 479]
+                    } else if std::env::var_os("SF1_WEAPON_SHADOW_POLYGON_PROBE").is_some() {
+                        [0, 54, 166]
+                    } else {
+                        TARGET_BUILDING_VIEW_POSITION
+                    };
                 let captures = retail_projection_captures_for_update
                     .as_ref()
                     .expect("retail polygon captures");
@@ -1324,7 +1324,8 @@ fn main() {
                 println!(
                     "scanline_probe bitmap_pixel={} displayed_bg_pixel={} gsu_state={:?}",
                     retail_bitmap_pixel(&retail, probed_local_x as u8, probed_local_y as u8),
-                    ppu_indices[TARGET_DISPLAY_PIXEL[1] * SOURCE_FRAME_WIDTH + TARGET_DISPLAY_PIXEL[0]],
+                    ppu_indices
+                        [TARGET_DISPLAY_PIXEL[1] * SOURCE_FRAME_WIDTH + TARGET_DISPLAY_PIXEL[0]],
                     retail.gsu_screen_state(),
                 );
                 return;
@@ -1343,14 +1344,12 @@ fn main() {
                 let local_left = usize::from(probed_local_x).saturating_sub(4);
                 let local_right = (usize::from(probed_local_x) + 4).min(SOURCE_BITMAP_WIDTH - 1);
                 let local_top = usize::from(probed_local_y).saturating_sub(4);
-                let local_bottom =
-                    (usize::from(probed_local_y) + 4).min(SOURCE_BITMAP_HEIGHT - 1);
+                let local_bottom = (usize::from(probed_local_y) + 4).min(SOURCE_BITMAP_HEIGHT - 1);
                 let mut samples = Vec::new();
                 for y in local_top..=local_bottom {
                     for x in local_left..=local_right {
-                        let native_offset = (y + SOURCE_BITMAP_TOP) * SOURCE_FRAME_WIDTH
-                            + x
-                            + SOURCE_BITMAP_LEFT;
+                        let native_offset =
+                            (y + SOURCE_BITMAP_TOP) * SOURCE_FRAME_WIDTH + x + SOURCE_BITMAP_LEFT;
                         let sample = (
                             x,
                             y,
@@ -1455,9 +1454,10 @@ fn main() {
                     });
                     let pixel_offset = target_offset * 4;
                     println!(
-                        "presentation_probe step={step} video_frame={} game_frame={} target={target:?} layer_indices={layer_indices:?} layer_colors={layer_colors:?} cgram_words={cgram_words:04X?} color={:?} scroll_h={:?} scroll_v={:?} vertical_offsets={:?} view_position={:?}",
+                        "presentation_probe step={step} video_frame={} game_frame={} inidisp={:02X} target={target:?} layer_indices={layer_indices:?} layer_colors={layer_colors:?} cgram_words={cgram_words:04X?} color={:?} scroll_h={:?} scroll_v={:?} vertical_offsets={:?} view_position={:?}",
                         retail.video_frame(),
                         retail.peek16(WORK_RAM | RETAIL_GAMEFRAME),
+                        frame.registers[0],
                         &frame.rgba[pixel_offset..pixel_offset + 3],
                         frame.bg_hofs,
                         frame.bg_vofs,
@@ -1488,7 +1488,11 @@ fn main() {
                         .filter_map(|index| {
                             let native_draw = native_scene_draws.get(index).copied();
                             let retail_draw = retail_scene_draws.get(index).copied();
-                            (native_draw != retail_draw).then_some((index, native_draw, retail_draw))
+                            (native_draw != retail_draw).then_some((
+                                index,
+                                native_draw,
+                                retail_draw,
+                            ))
                         })
                         .collect::<Vec<_>>();
                     first_scene_draw_divergence = Some((
@@ -1633,9 +1637,8 @@ fn main() {
                 let mut first_upper_scene_pixel = None;
                 for y in 0..SOURCE_BITMAP_HEIGHT {
                     for x in 0..SOURCE_BITMAP_WIDTH {
-                        let native_offset = (y + SOURCE_BITMAP_TOP) * SOURCE_FRAME_WIDTH
-                            + x
-                            + SOURCE_BITMAP_LEFT;
+                        let native_offset =
+                            (y + SOURCE_BITMAP_TOP) * SOURCE_FRAME_WIDTH + x + SOURCE_BITMAP_LEFT;
                         let native_index = native_bitmap[native_offset];
                         compared_pixels += 1;
                         let retail_index = retail_bitmap[y * SOURCE_BITMAP_WIDTH + x];

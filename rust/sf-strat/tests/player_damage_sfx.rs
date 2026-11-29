@@ -185,11 +185,10 @@ fn body_shield_warn_quarter_and_eighth() {
         "expected $1b at ≤10 HP, got {:?}",
         log.borrow()
     );
-    assert!(g.objs.aliens[body as usize].sflags2 & ASF2_SFLAG1 != 0);
+    assert_eq!(g.objs.aliens[body as usize].sflags2 & ASF2_SFLAG1, 0);
 
     // Further damage into eighth band.
     g.objs.aliens[body as usize].hp = 5;
-    g.objs.aliens[body as usize].sflags2 &= !ASF2_SFLAG2;
     // Force a fresh collide entry: clear LCOLLIDE path by ensuring next hit routes.
     spawn_shot(&mut g, bx, by, bz, 1);
     log.borrow_mut().clear();
@@ -200,6 +199,7 @@ fn body_shield_warn_quarter_and_eighth() {
         "expected $1c at ≤5 HP, got {:?}",
         log.borrow()
     );
+    assert_eq!(g.objs.aliens[body as usize].sflags2 & ASF2_SFLAG2, 0);
 }
 
 #[test]

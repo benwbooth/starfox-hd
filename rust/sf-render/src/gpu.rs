@@ -699,16 +699,25 @@ impl Gpu {
                 config.height = h;
                 surface.configure(&self.device, config);
             }
-            Target::Offscreen { texture, width, height } => {
+            Target::Offscreen {
+                texture,
+                width,
+                height,
+            } => {
                 if (*width, *height) != (w, h) {
                     *texture = self.device.create_texture(&wgpu::TextureDescriptor {
                         label: Some("offscreen-color"),
-                        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+                        size: wgpu::Extent3d {
+                            width: w,
+                            height: h,
+                            depth_or_array_layers: 1,
+                        },
                         mip_level_count: 1,
                         sample_count: 1,
                         dimension: wgpu::TextureDimension::D2,
                         format: self.color_format,
-                        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                            | wgpu::TextureUsages::COPY_SRC,
                         view_formats: &[],
                     });
                     *width = w;
@@ -780,14 +789,7 @@ impl Gpu {
 
     /// Upload a single-channel R8 texture (font atlas / palette indices).
     pub fn create_texture_r8(&mut self, width: u32, height: u32, data: &[u8]) -> TextureId {
-        self.create_texture(
-            width,
-            height,
-            1,
-            wgpu::TextureFormat::R8Unorm,
-            data,
-            false,
-        )
+        self.create_texture(width, height, 1, wgpu::TextureFormat::R8Unorm, data, false)
     }
 
     fn create_texture(

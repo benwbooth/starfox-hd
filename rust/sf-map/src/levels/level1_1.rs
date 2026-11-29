@@ -212,8 +212,8 @@ pub fn build() -> BuiltLevel {
 
     let skillfly_bonus_guard_ptr = b.mapcode65816_inline();
     b.mapobj(0, 0, -50, 2500, sh::ITEM_7, is::ITEM7);
-    b.setalvarb(al::SBYTE1, 1);
     b.label("level1_1.map1_1b.skillfly_bonus_0_skip");
+    b.setalvarb(al::SBYTE1, 1);
 
     b.pathcspecial(500, 200, -30, 3200, sh::BOM_WING, path::PONPON, 2, 8);
     b.mapobj(0, -600, 0, 5000, sh::BU_0, is::HARD180YR);

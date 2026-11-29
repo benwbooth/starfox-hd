@@ -1156,10 +1156,8 @@ mod tests {
             [projected.view_points[8], projected.view_points[0]],
             [[-116, 39, 263], [-100, 221, -181]],
         );
-        let intersection = near_plane_intersection(
-            projected.view_points[0],
-            projected.view_points[8],
-        );
+        let intersection =
+            near_plane_intersection(projected.view_points[0], projected.view_points[8]);
         let individually_projected = [
             project_individual_point(projected.view_points[8]),
             project_individual_point(intersection),

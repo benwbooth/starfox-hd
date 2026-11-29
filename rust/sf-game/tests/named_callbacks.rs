@@ -1,4 +1,4 @@
-use sf_game::world::{InlineCb, World};
+use sf_game::world::{op, InlineCb, World};
 
 #[test]
 fn every_route_callback_record_resolves_to_a_typed_callback() {
@@ -47,6 +47,45 @@ fn blackhole_skillfly_bonus_guard_resolves_its_skip_label() {
         world.find_inline(2088),
         Some(InlineCb::SkillflyGuard { skip_ptr: 2103 })
     );
+}
+
+#[test]
+fn corneria_skillfly_guard_skips_only_the_conditional_bonus_spawn() {
+    const FIELD_WRITE_SIZE: usize = 4;
+
+    let level = sf_map::catalog::get_map_data(sf_map::catalog::map_id::M1_1).expect("Corneria map");
+    let mut world = World::init();
+    let mut map_pointer = 0;
+    let mut map_counter = 0;
+    world.load_level(level, &mut map_pointer, &mut map_counter);
+
+    let guard_ptr = level
+        .inline_callbacks
+        .iter()
+        .find(|(_, callback)| {
+            *callback == sf_map::levels::InlineCallback::Level1_1SkillflyBonusGuard
+        })
+        .map(|(ptr, _)| *ptr)
+        .expect("Corneria skill-fly guard");
+    let InlineCb::SkillflyGuard { skip_ptr } = world
+        .find_inline(guard_ptr)
+        .expect("typed Corneria skill-fly callback")
+    else {
+        panic!("Corneria skill-fly callback has the wrong type");
+    };
+
+    let skip = skip_ptr as usize;
+    assert_eq!(level.data[skip], op::SETALVARB);
+    assert_eq!(
+        u16::from_le_bytes([level.data[skip + 1], level.data[skip + 2]]),
+        sf_map::consts::al::SBYTE1,
+    );
+    assert_eq!(level.data[skip + 3], 1);
+    assert!(
+        level.data[..skip].ends_with(&[sf_map::consts::is::ITEM7 as u8,]),
+        "the guard target must follow the conditional item spawn",
+    );
+    assert!(skip + FIELD_WRITE_SIZE <= level.data.len());
 }
 
 #[test]

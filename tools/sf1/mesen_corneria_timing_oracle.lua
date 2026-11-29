@@ -64,6 +64,8 @@ local capture_timeline = os.getenv("SF1_MESEN_CORNERIA_TIMELINE") ~= "0"
 local capture_gsu_jobs = os.getenv("SF1_MESEN_CORNERIA_GSU_JOBS") == "1"
 local capture_bus_trace = os.getenv("SF1_MESEN_CORNERIA_BUS_TRACE") == "1"
 local capture_semantic = os.getenv("SF1_MESEN_CORNERIA_SEMANTIC") == "1"
+local capture_strategy_pointers =
+  os.getenv("SF1_MESEN_CORNERIA_STRATEGY_POINTERS") == "1"
 local capture_random_calls =
   os.getenv("SF1_MESEN_CORNERIA_RANDOM_TRACE") == "1"
 local capture_restart_writes =
@@ -97,6 +99,12 @@ local player_fly_mode_address = 0x14DA
 local player_roll_address = 0x1234
 local player_depth_shake_address = 0x1503
 local player_depth_tilt_address = 0x1507
+local player_depth_shake_address = 0x1503
+local player_depth_shake_velocity_address = 0x1505
+local player_rotation_x_address = 0x1230
+local player_rotation_y_address = 0x1232
+local player_rotation_z_address = 0x1234
+local frame_rate_address = 0x14E3
 local player_object_address = 0x1238
 local map_countdown_address = 0x16FB
 local view_kind_address = 0x15CA
@@ -111,7 +119,9 @@ local view_position_y_address = 0x00C3
 local view_position_z_address = 0x00C5
 local view_pitch_address = 0x18C5
 local view_yaw_address = 0x18C7
+local view_roll_address = 0x18C9
 local effective_view_yaw_address = 0x1635
+local do_depth_rotation_address = 0x16F1
 local view_distance_address = 0x18CB
 local forward_velocity_address = 0x14F4
 local previous_player_depth_address = 0x16FF
@@ -126,6 +136,8 @@ local message_count_address = 0x189D
 local object_shape_offset = 0x04
 local object_pointer_offset = 0x06
 local object_flags_offset = 0x08
+local object_lifetime_offset = 0x0A
+local object_secondary_lifetime_offset = 0x0B
 local object_world_x_offset = 0x0C
 local object_world_y_offset = 0x0E
 local object_world_z_offset = 0x10
@@ -133,16 +145,42 @@ local object_rotation_x_offset = 0x12
 local object_rotation_y_offset = 0x13
 local object_rotation_z_offset = 0x14
 local object_speed_offset = 0x15
+local object_strategy_offset = 0x16
+local object_strategy_flags_offset = 0x1D
 local object_collision_flags_offset = 0x1E
 local object_damage_flags_offset = 0x1F
+local object_explosion_flags_offset = 0x20
+local object_skid_y_offset = 0x21
 local object_hit_timer_offset = 0x22
+local object_state_byte_2_offset = 0x23
 local object_path_wait_offset = 0x24
+local object_state_byte_4_offset = 0x25
+local object_state_word_1_offset = 0x26
 local object_vertical_offset = 0x28
 local object_durability_offset = 0x2A
+local object_attack_power_offset = 0x2B
+local object_weapon_type_offset = 0x2C
+local object_collision_timer_offset = 0x2D
+local object_collision_types_offset = 0x2E
 local object_velocity_x_offset = 0x2F
 local object_velocity_y_offset = 0x31
 local object_velocity_z_offset = 0x33
 local object_hit_flags_offset = 0x35
+local retail_path_tick_strategy = 0x04805F
+local retail_left_wing_strategy = 0x0BB039
+local retail_right_wing_strategy = 0x0BB2DA
+local object_invisible_flag = 0x08
+-- The leaked source build allocates m_drawlist at 0x1960, but the retail
+-- Rev 2 alienflags_l immediate is 0x0EF2. Keep the retail allocation detail
+-- confined to this independent oracle.
+local draw_list_base = 0x0EF2
+local draw_list_stride = 30
+local draw_list_y_offset = 16
+local draw_list_x_offset = 18
+local draw_list_z_offset = 20
+local world_matrix_base = 0x00D2
+local effective_view_pitch_address = 0x1633
+local effective_view_roll_address = 0x1637
 
 local cadence_reset_entry = 0x02D960
 local horizontal_poll_entry = 0x02DCC5
@@ -153,6 +191,10 @@ local horizontal_transfer_complete = 0x02D9EB
 local motion_sample_complete = 0x02DA7E
 local corneria_game_start_entry = 0x03C437
 local random_wrapper_entry = 0x02FC58
+-- At this CPU boundary the retail show-view GSU job and alien flag pass have
+-- completed, while the semantic draw list at m_drawlist has not yet been
+-- repurposed by the downstream renderer.
+local build_draw_list_entry = 0x02F6D5
 local post_game_loop_message_update = 0x02E403
 local timeline_markers = {
   { name = "transfer_slot_ready", address = 0x02D967 },
@@ -181,6 +223,7 @@ local corneria_start_count = 0
 local active_gsu_job = nil
 local last_gsu_running = nil
 local pending_semantic_scene = nil
+local semantic_view_space = {}
 local write_output
 local output_lines = {
   "input_mode scene_game_frame reset_game_frame sample_game_frame reset_video_frame sample_video_frame reset_master poll_begin_master safe_master dma_master transfer_complete_master sample_master reset_to_sample reset_cpu_cycle sample_cpu_cycle reset_to_sample_cpu_cycles safe_wait safe_to_transfer_complete polls video_interrupt_count measured_motion strategies_begin_master strategies_begin_video_frame strategies_begin_motion reset_transfer_state sample_transfer_state\n"
@@ -206,6 +249,10 @@ end
 
 local function work_word(address)
   return emu.read16(address, emu.memType.snesWorkRam, false)
+end
+
+local function gsu_word(address)
+  return emu.read16(address, emu.memType.gsuWorkRam, false)
 end
 
 local function signed_byte(value)
@@ -244,12 +291,56 @@ local function join_slots(slots)
   return table.concat(values, ",")
 end
 
+local function capture_semantic_view_space()
+  if not capture_semantic or not corneria_started then return end
+  local scene = work_word(game_frame_address)
+  if scene < first_scene_game_frame or scene > last_scene_game_frame then return end
+
+  local by_slot = {}
+  local draw_slot = 0
+  for _, slot in ipairs(object_order(active_object_head_address)) do
+    local base = object_pool_base + slot * object_stride
+    if (work_byte(base + object_explosion_flags_offset) & object_invisible_flag) == 0 then
+      local draw_base = draw_list_base + draw_slot * draw_list_stride
+      by_slot[slot] = {
+        x = signed_word(gsu_word(draw_base + draw_list_x_offset)),
+        y = signed_word(gsu_word(draw_base + draw_list_y_offset)),
+        z = signed_word(gsu_word(draw_base + draw_list_z_offset)),
+      }
+      draw_slot = draw_slot + 1
+    end
+  end
+  semantic_view_space[scene] = by_slot
+  output_lines[#output_lines + 1] = string.format(
+    "kind=semantic_view scene=%d authored_pitch=%d authored_yaw=%d authored_roll=%d effective_pitch=%d effective_yaw=%d effective_roll=%d matrix=%d,%d,%d,%d,%d,%d,%d,%d,%d\n",
+    scene,
+    signed_word(work_word(view_pitch_address)),
+    signed_word(work_word(view_yaw_address)),
+    signed_word(work_word(view_roll_address)),
+    signed_word(work_word(effective_view_pitch_address)),
+    signed_word(work_word(effective_view_yaw_address)),
+    signed_word(work_word(effective_view_roll_address)),
+    signed_word(gsu_word(world_matrix_base)),
+    signed_word(gsu_word(world_matrix_base + 2)),
+    signed_word(gsu_word(world_matrix_base + 4)),
+    signed_word(gsu_word(world_matrix_base + 6)),
+    signed_word(gsu_word(world_matrix_base + 8)),
+    signed_word(gsu_word(world_matrix_base + 10)),
+    signed_word(gsu_word(world_matrix_base + 12)),
+    signed_word(gsu_word(world_matrix_base + 14)),
+    signed_word(gsu_word(world_matrix_base + 16)))
+end
+
 local function record_semantic_state(scene_game_frame)
   if not capture_semantic then return end
   local active_order = object_order(active_object_head_address)
   local free_order = object_order(free_object_head_address)
+  local scene_view_space = semantic_view_space[scene_game_frame]
+  assert(scene_view_space ~= nil,
+    "semantic scene did not reach the completed retail draw-list boundary")
+  semantic_view_space[scene_game_frame] = nil
   output_lines[#output_lines + 1] = string.format(
-    "kind=semantic scene=%d background_source=%d game_flags=%d player_ship_flags=%d player_ship_flags_2=%d player_ship_flags_3=%d player_strategy_flags=%d player_fly_mode=%d player_object=%d map_countdown=%d view_kind=%d player_view_x=%d player_view_y=%d player_view_z=%d view_float_x=%d view_float_y=%d view_shake_x=%d view_shake_y=%d view_shake_z=%d view_position_x=%d view_position_y=%d view_position_z=%d view_pitch=%d view_yaw=%d effective_view_yaw=%d view_distance=%d forward_velocity=%d previous_player_depth=%d last_depth_change=%d player_hit_timer=%d player_hit_flags=%d player_body_durability=%d presentation_rotation=%d presentation_vertical=%d presentation_boost_delay=%d message_count=%d message_opening_frame=%d message_speaker=%d random_0=%d random_1=%d random_2=%d random_3=%d active_order=%s free_order=%s\n",
+    "kind=semantic scene=%d background_source=%d game_flags=%d player_ship_flags=%d player_ship_flags_2=%d player_ship_flags_3=%d player_strategy_flags=%d player_fly_mode=%d player_object=%d map_countdown=%d frame_rate=%d player_rotation_x=%d player_rotation_y=%d player_rotation_z=%d player_depth_shake=%d player_depth_shake_velocity=%d player_depth_tilt=%d view_kind=%d player_view_x=%d player_view_y=%d player_view_z=%d view_float_x=%d view_float_y=%d view_shake_x=%d view_shake_y=%d view_shake_z=%d view_position_x=%d view_position_y=%d view_position_z=%d view_pitch=%d view_yaw=%d view_roll=%d effective_view_pitch=%d effective_view_yaw=%d effective_view_roll=%d depth_rotation=%d view_distance=%d forward_velocity=%d previous_player_depth=%d last_depth_change=%d player_hit_timer=%d player_hit_flags=%d player_body_durability=%d presentation_rotation=%d presentation_vertical=%d presentation_boost_delay=%d message_count=%d message_opening_frame=%d message_speaker=%d random_0=%d random_1=%d random_2=%d random_3=%d active_order=%s free_order=%s\n",
     scene_game_frame,
     work_word(current_background_address),
     work_byte(game_flags_address),
@@ -260,6 +351,13 @@ local function record_semantic_state(scene_game_frame)
     work_byte(player_fly_mode_address),
     object_slot(work_word(player_object_address)),
     work_word(map_countdown_address),
+    work_byte(frame_rate_address),
+    signed_word(work_word(player_rotation_x_address)),
+    signed_word(work_word(player_rotation_y_address)),
+    signed_word(work_word(player_rotation_z_address)),
+    signed_word(work_word(player_depth_shake_address)),
+    signed_word(work_word(player_depth_shake_velocity_address)),
+    signed_byte(work_byte(player_depth_tilt_address)),
     work_byte(view_kind_address),
     signed_word(work_word(player_view_x_address)),
     signed_word(work_word(player_view_y_address)),
@@ -274,7 +372,11 @@ local function record_semantic_state(scene_game_frame)
     signed_word(work_word(view_position_z_address)),
     signed_word(work_word(view_pitch_address)),
     signed_word(work_word(view_yaw_address)),
+    signed_word(work_word(view_roll_address)),
+    signed_word(work_word(effective_view_pitch_address)),
     signed_word(work_word(effective_view_yaw_address)),
+    signed_word(work_word(effective_view_roll_address)),
+    work_byte(do_depth_rotation_address),
     signed_word(work_word(view_distance_address)),
     signed_word(work_word(forward_velocity_address)),
     signed_word(work_word(previous_player_depth_address)),
@@ -296,8 +398,41 @@ local function record_semantic_state(scene_game_frame)
     join_slots(free_order))
   for _, slot in ipairs(active_order) do
     local base = object_pool_base + slot * object_stride
+    local strategy_source = work_word(base + object_strategy_offset) |
+      (work_byte(base + object_strategy_offset + 2) << 16)
+    if capture_strategy_pointers then
+      output_lines[#output_lines + 1] = string.format(
+        "kind=semantic_strategy scene=%d slot=%d strategy_source=%06X\n",
+        scene_game_frame,
+        slot,
+        strategy_source)
+    end
+    local state_word_2_role = "value"
+    if strategy_source == retail_path_tick_strategy then
+      state_word_2_role = "path_cursor"
+    end
+    local state_word_1_role = "value"
+    local state_word_1 = signed_word(work_word(base + object_state_word_1_offset))
+    if strategy_source == retail_left_wing_strategy or
+       strategy_source == retail_right_wing_strategy then
+      state_word_1_role = "object_ref"
+      if state_word_1 ~= 0 then state_word_1 = object_slot(state_word_1) end
+    end
+    local view_space_role = "not_drawn"
+    local view_x = 0
+    local view_y = 0
+    local view_z = 0
+    if (work_byte(base + object_explosion_flags_offset) & object_invisible_flag) == 0 then
+      local captured = scene_view_space[slot]
+      assert(captured ~= nil,
+        "visible semantic object has no completed retail draw-list entry")
+      view_space_role = "drawn"
+      view_x = captured.x
+      view_y = captured.y
+      view_z = captured.z
+    end
     output_lines[#output_lines + 1] = string.format(
-      "kind=semantic_object scene=%d slot=%d shape_source=%d flags=%d x=%d y=%d z=%d durability=%d hit_flags=%d collision_flags=%d damage_flags=%d hit_timer=%d path_wait=%d rotation_x=%d rotation_y=%d rotation_z=%d speed=%d velocity_x=%d velocity_y=%d velocity_z=%d pointer=%d vertical_offset=%d\n",
+      "kind=semantic_object scene=%d slot=%d shape_source=%d flags=%d x=%d y=%d z=%d lifetime=%d secondary_lifetime=%d durability=%d attack_power=%d weapon_type=%d hit_flags=%d strategy_flags=%d collision_flags=%d damage_flags=%d explosion_flags=%d skid_y=%d hit_timer=%d state_byte_2=%d path_wait=%d state_byte_4=%d state_word_1_role=%s state_word_1=%d rotation_x=%d rotation_y=%d rotation_z=%d speed=%d collision_timer=%d collision_types=%d velocity_x=%d velocity_y=%d velocity_z=%d pointer=%d state_word_2_role=%s state_word_2=%d view_space_role=%s view_x=%d view_y=%d view_z=%d\n",
       scene_game_frame,
       slot,
       work_word(base + object_shape_offset),
@@ -305,21 +440,39 @@ local function record_semantic_state(scene_game_frame)
       signed_word(work_word(base + object_world_x_offset)),
       signed_word(work_word(base + object_world_y_offset)),
       signed_word(work_word(base + object_world_z_offset)),
+      work_byte(base + object_lifetime_offset),
+      work_byte(base + object_secondary_lifetime_offset),
       work_byte(base + object_durability_offset),
+      work_byte(base + object_attack_power_offset),
+      work_byte(base + object_weapon_type_offset),
       work_byte(base + object_hit_flags_offset),
+      work_byte(base + object_strategy_flags_offset),
       work_byte(base + object_collision_flags_offset),
       work_byte(base + object_damage_flags_offset),
+      work_byte(base + object_explosion_flags_offset),
+      work_byte(base + object_skid_y_offset),
       work_byte(base + object_hit_timer_offset),
+      work_byte(base + object_state_byte_2_offset),
       work_byte(base + object_path_wait_offset),
+      work_byte(base + object_state_byte_4_offset),
+      state_word_1_role,
+      state_word_1,
       work_byte(base + object_rotation_x_offset),
       work_byte(base + object_rotation_y_offset),
       work_byte(base + object_rotation_z_offset),
       work_byte(base + object_speed_offset),
+      work_byte(base + object_collision_timer_offset),
+      work_byte(base + object_collision_types_offset),
       signed_word(work_word(base + object_velocity_x_offset)),
       signed_word(work_word(base + object_velocity_y_offset)),
       signed_word(work_word(base + object_velocity_z_offset)),
       signed_word(work_word(base + object_pointer_offset)),
-      signed_word(work_word(base + object_vertical_offset)))
+      state_word_2_role,
+      signed_word(work_word(base + object_vertical_offset)),
+      view_space_role,
+      view_x,
+      view_y,
+      view_z)
   end
 end
 
@@ -908,6 +1061,13 @@ emu.addMemoryCallback(
   emu.callbackType.exec,
   random_wrapper_entry,
   random_wrapper_entry,
+  emu.cpuType.snes,
+  emu.memType.snesMemory)
+emu.addMemoryCallback(
+  capture_semantic_view_space,
+  emu.callbackType.exec,
+  build_draw_list_entry,
+  build_draw_list_entry,
   emu.cpuType.snes,
   emu.memType.snesMemory)
 emu.addMemoryCallback(

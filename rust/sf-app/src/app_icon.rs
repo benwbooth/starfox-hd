@@ -5,20 +5,34 @@ use sdl3::{iostream::IOStream, surface::Surface, video::Window};
 pub const APPLICATION_ID: &str = "io.github.benwbooth.starfox-hd";
 const APPLICATION_ID_HINT: &str = "SDL_APP_ID";
 const ICON_BYTES: &[u8] = include_bytes!("../assets/starfox-hd.bmp");
+const SF2_ICON_BYTES: &[u8] = include_bytes!("../assets/starfox2-hd.bmp");
 
 /// Must run before SDL creates a window. Wayland shells resolve this ID to
 /// the installed desktop entry; X11 also uses it as the window class.
-pub fn configure_identity() {
-    sdl3::hint::set(APPLICATION_ID_HINT, APPLICATION_ID);
+pub fn configure_identity_for(app_id: &str) {
+    sdl3::hint::set(APPLICATION_ID_HINT, app_id);
 }
 
-fn decode_icon() -> Result<Surface<'static>, sdl3::Error> {
-    let mut stream = IOStream::from_bytes(ICON_BYTES)?;
+pub fn configure_identity() {
+    configure_identity_for(APPLICATION_ID);
+}
+
+fn decode_icon(bytes: &[u8]) -> Result<Surface<'static>, sdl3::Error> {
+    let mut stream = IOStream::from_bytes(bytes)?;
     Surface::load_bmp_rw(&mut stream)
 }
 
 pub fn apply(window: &mut Window) {
-    match decode_icon() {
+    apply_for(window, APPLICATION_ID);
+}
+
+pub fn apply_for(window: &mut Window, app_id: &str) {
+    let bytes = if app_id.ends_with(".SF2") {
+        SF2_ICON_BYTES
+    } else {
+        ICON_BYTES
+    };
+    match decode_icon(bytes) {
         Ok(icon) => {
             // Some Wayland compositors only support the desktop-entry icon.
             // SDL copies the pixels, so the decoded surface can be dropped.
@@ -38,7 +52,8 @@ mod tests {
         const ICON_SIDE: u32 = 256;
         const CHANNEL_COUNT: usize = 4;
         const ALPHA_CHANNEL: usize = CHANNEL_COUNT - 1;
-        let icon = decode_icon().expect("embedded BMP must decode without a working directory");
+        let icon =
+            decode_icon(ICON_BYTES).expect("embedded BMP must decode without a working directory");
         assert_eq!((icon.width(), icon.height()), (ICON_SIDE, ICON_SIDE));
         let rgba = icon.convert_format(PixelFormat::RGBA32).unwrap();
         rgba.with_lock(|pixels| {

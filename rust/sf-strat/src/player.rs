@@ -41,8 +41,8 @@ use sf_core::screen_fill_circle::ScreenFillCircleCenter;
 use sf_game::alien::{
     ObjectVisualKind, StratId, ACF_COLLTYPE1, ACF_COLLTYPE4, ACF_COLLTYPE5, ACF_FIRSTFRAME,
     ACF_WEAPON, AFONFIRE, ASF2_COLLDISABLE, ASF3_NOHITAFFECT, ASF3_REALOBJ, ASF4_INVISIBLE,
-    ASF4_PLAYEROBJ, ASF_COLLIDE, ASF_HITFLASH, ASF_SHADOW, ATGND, ATLASER,
-    ATMISSILE, ATZREMOVE, NUMBER_AL,
+    ASF4_PLAYEROBJ, ASF_COLLIDE, ASF_HITFLASH, ASF_SHADOW, ATGND, ATLASER, ATMISSILE, ATZREMOVE,
+    NUMBER_AL,
 };
 use sf_game::coldet::{PcboxKind, PCBOX_HF_BODY, PCBOX_HF_LWING, PCBOX_HF_RWING};
 use sf_game::game::StrategyFn;
@@ -127,8 +127,7 @@ const BARREL_ROLL_DELAY: u8 = 3;
 const SPECIAL_DELAY_FRMS: u8 = 50;
 const PLAYER_FIRESPEED: u8 = 2;
 
-/// C ASF2_SFLAG1 / ASF2_SFLAG2 (src/game/obj.h:122-123).
-/// Body-box low-shield warning latches (ROM `pcolB_strat` sflag1/sflag2).
+/// Source `sflag1` / `sflag2` bits used while issuing body-box shield warnings.
 const ASF2_SFLAG1: u8 = 0x10;
 const ASF2_SFLAG2: u8 = 0x20;
 /// Body impact SE when collider AP ≥ 8 (PSTRATS.ASM:182).
@@ -1557,6 +1556,11 @@ pub fn advance_player_during_level_initialization(g: &mut Game, idx: u16) {
     g.objs.aliens[idx as usize].worldz = g.objs.aliens[idx as usize]
         .worldz
         .wrapping_add(LEVEL_INITIALIZATION_FORWARD_STEP);
+    // The source transfer pass has already generated the player's forward
+    // vector before the Corneria opening takes ownership.  Preserve that
+    // authored object state as well as applying its depth step; later semantic
+    // consumers read the typed object velocity independently of pviewvelz.
+    g.objs.aliens[idx as usize].vz = LEVEL_INITIALIZATION_FORWARD_STEP;
     // The retail handoff enters with the preceding route presentation's view
     // depth beyond `viewmove_srou`'s forward window. Its first player pass
     // advances the view velocity; the second clips that inherited depth to
@@ -1655,11 +1659,19 @@ mod level_initialization_tests {
         advance_player_during_level_initialization(&mut game, player);
         assert_eq!(game.vars.sv_i16(sv::PVIEWPOSZ), PLAYER_VIEW_FORWARD_LIMIT);
         assert_eq!(game.vars.pviewvelz, 64);
+        assert_eq!(
+            game.objs.aliens[player as usize].vz,
+            LEVEL_INITIALIZATION_FORWARD_STEP
+        );
 
         let _ = game.create_player_dummy();
         advance_player_during_level_initialization(&mut game, player);
         assert_eq!(game.vars.sv_i16(sv::PVIEWPOSZ), 107);
         assert_eq!(game.vars.pviewvelz, LEVEL_INITIALIZATION_FORWARD_STEP);
+        assert_eq!(
+            game.objs.aliens[player as usize].vz,
+            LEVEL_INITIALIZATION_FORWARD_STEP
+        );
     }
 }
 
@@ -1675,9 +1687,10 @@ fn play_body_hit_se(g: &mut Game, partner: Option<u16>) {
     }
 }
 
-/// Low-shield warning latches on the body box (ROM `pcolB_strat` :220-233).
-/// `$1b` once when HP drops through playerB_HP/4; `$1c` through /8.
-/// Clears the latch when HP recovers above the threshold.
+/// Low-shield warnings on the body box (ROM `pcolB_strat` :220-233).
+/// The source labels place each clear immediately after its sound trigger, so
+/// a newly set warning bit is cleared again in the same strategy pass. This
+/// apparent quirk is observable in retail object state and must be preserved.
 fn play_body_shield_warn_se(g: &mut Game, body_idx: u16) {
     let hp = g.objs.aliens[body_idx as usize].hp;
     if hp == 0 {
@@ -1689,6 +1702,7 @@ fn play_body_shield_warn_se(g: &mut Game, body_idx: u16) {
     } else if g.objs.aliens[body_idx as usize].sflags2 & ASF2_SFLAG1 == 0 {
         g.objs.aliens[body_idx as usize].sflags2 |= ASF2_SFLAG1;
         g.hooks.play_se(SE_SHIELD_WARN_QUARTER);
+        g.objs.aliens[body_idx as usize].sflags2 &= !ASF2_SFLAG1;
     }
     // Eighth warning.
     if hp > PLAYER_BODY_HP / 8 {
@@ -1696,6 +1710,7 @@ fn play_body_shield_warn_se(g: &mut Game, body_idx: u16) {
     } else if g.objs.aliens[body_idx as usize].sflags2 & ASF2_SFLAG2 == 0 {
         g.objs.aliens[body_idx as usize].sflags2 |= ASF2_SFLAG2;
         g.hooks.play_se(SE_SHIELD_WARN_EIGHTH);
+        g.objs.aliens[body_idx as usize].sflags2 &= !ASF2_SFLAG2;
     }
 }
 

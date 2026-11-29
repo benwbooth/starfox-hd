@@ -73,7 +73,7 @@ fn emit_scene(shell: &sf_game::shell::Shell, include_objects: bool) {
     let player = objects.aliens[PLAYER_SLOT];
     let player_body = objects.aliens[PLAYER_BODY_SLOT];
     println!(
-        "kind=semantic scene={} background={} game_flags={} player_ship_flags={} player_ship_flags_2={} player_ship_flags_3={} player_strategy_flags={} player_fly_mode={} player_object={} map_countdown={} view_kind={} player_view_x={} player_view_y={} player_view_z={} view_float_x={} view_float_y={} view_shake_x={} view_shake_y={} view_shake_z={} view_position_x={} view_position_y={} view_position_z={} view_pitch={} view_yaw={} effective_view_yaw={} view_distance={} forward_velocity={} previous_player_depth={} last_depth_change={} player_hit_timer={} player_hit_flags={} player_body_durability={} presentation_rotation={} presentation_vertical={} presentation_boost_delay={} message_count={} message_opening_frame={} message_speaker={} random_0={} random_1={} random_2={} random_3={} active_order={} free_order={}",
+        "kind=semantic scene={} background={} game_flags={} player_ship_flags={} player_ship_flags_2={} player_ship_flags_3={} player_strategy_flags={} player_fly_mode={} player_object={} map_countdown={} frame_rate={} player_rotation_x={} player_rotation_y={} player_rotation_z={} player_depth_shake={} player_depth_shake_velocity={} player_depth_tilt={} view_kind={} player_view_x={} player_view_y={} player_view_z={} view_float_x={} view_float_y={} view_shake_x={} view_shake_y={} view_shake_z={} view_position_x={} view_position_y={} view_position_z={} view_pitch={} view_yaw={} view_roll={} effective_view_pitch={} effective_view_yaw={} effective_view_roll={} depth_rotation={} view_distance={} forward_velocity={} previous_player_depth={} last_depth_change={} player_hit_timer={} player_hit_flags={} player_body_durability={} presentation_rotation={} presentation_vertical={} presentation_boost_delay={} message_count={} message_opening_frame={} message_speaker={} random_0={} random_1={} random_2={} random_3={} active_order={} free_order={}",
         vars.gameframe,
         vars.currentbg,
         vars.gameflags,
@@ -84,6 +84,13 @@ fn emit_scene(shell: &sf_game::shell::Shell, include_objects: bool) {
         vars.playerflymode,
         vars.player_object,
         vars.mapcnt,
+        vars.strategy.frame_rate,
+        vars.strategy.player_rotation[0],
+        vars.strategy.player_rotation[1],
+        vars.strategy.player_rotation[2],
+        vars.strategy.player_depth_shake,
+        vars.strategy.player_depth_shake_velocity,
+        vars.strategy.player_depth_tilt,
         vars.strategy.view_kind,
         vars.strategy.player_view_position[0],
         vars.strategy.player_view_position[1],
@@ -98,7 +105,11 @@ fn emit_scene(shell: &sf_game::shell::Shell, include_objects: bool) {
         (camera.z >> 16) as i16,
         vars.strategy.view_pitch,
         vars.strategy.view_yaw,
+        vars.strategy.view_roll,
+        camera.rotation[0] as i16,
         camera.rotation[1] as i16,
+        camera.rotation[2] as i16,
+        vars.shared.do_depth_rotation,
         vars.strategy.view_distance,
         vars.pviewvelz,
         shell.game.world.lastplayz,
@@ -125,8 +136,41 @@ fn emit_scene(shell: &sf_game::shell::Shell, include_objects: bool) {
     for slot in active_order {
         let object = objects.aliens[usize::from(slot)];
         let source_flags = u16::from(object.flags) | (u16::from(object.type_) << 8);
+        let path_binding = vars.strategy_bindings.path[0].checked_sub(1);
+        let state_word_2_role = if path_binding.is_some()
+            && object.stratptr.map(|strategy| strategy.0) == path_binding
+        {
+            "path_cursor"
+        } else {
+            "value"
+        };
+        let state_word_1_role = if shell.game.coldet.pcbox.lwing == Some(slot)
+            || shell.game.coldet.pcbox.rwing == Some(slot)
+        {
+            "object_ref"
+        } else {
+            "value"
+        };
+        let (view_space_role, view_x, view_y, view_z) =
+            if object.sflags4 & sf_game::alien::ASF4_INVISIBLE == 0 {
+                let view = sf_game::draw::CullView::new(
+                    [
+                        (camera.x >> 16) as i16,
+                        (camera.y >> 16) as i16,
+                        (camera.z >> 16) as i16,
+                    ],
+                    camera.rotation,
+                );
+                let (x, y, z) = sf_game::draw::view_space_position(
+                    view,
+                    [object.worldx, object.worldy, object.worldz],
+                );
+                ("drawn", x, y, z)
+            } else {
+                ("not_drawn", 0, 0, 0)
+            };
         println!(
-            "kind=semantic_object scene={} slot={} shape={} flags={} x={} y={} z={} durability={} hit_flags={} collision_flags={} damage_flags={} hit_timer={} path_wait={} rotation_x={} rotation_y={} rotation_z={} speed={} velocity_x={} velocity_y={} velocity_z={} vertical_offset={}",
+            "kind=semantic_object scene={} slot={} shape={} flags={} x={} y={} z={} lifetime={} secondary_lifetime={} durability={} attack_power={} weapon_type={} hit_flags={} strategy_flags={} collision_flags={} damage_flags={} explosion_flags={} skid_y={} hit_timer={} state_byte_2={} path_wait={} state_byte_4={} state_word_1_role={} state_word_1={} rotation_x={} rotation_y={} rotation_z={} speed={} collision_timer={} collision_types={} velocity_x={} velocity_y={} velocity_z={} state_word_2_role={} state_word_2={} view_space_role={} view_x={} view_y={} view_z={}",
             vars.gameframe,
             slot,
             object.shape,
@@ -134,20 +178,38 @@ fn emit_scene(shell: &sf_game::shell::Shell, include_objects: bool) {
             object.worldx,
             object.worldy,
             object.worldz,
+            object.count,
+            object.count1,
             object.hp,
+            object.ap,
+            object.weapontype,
             object.hitflags,
+            object.sflags,
             object.sflags2,
             object.sflags3,
+            object.sflags4,
+            object.skidy,
             object.sbyte1,
+            object.sbyte2,
             object.sbyte3,
+            object.sbyte4,
+            state_word_1_role,
+            object.sword1,
             object.rotx,
             object.roty,
             object.rotz,
             object.vel,
+            object.collcount,
+            object.collflags,
             object.vx,
             object.vy,
             object.vz,
+            state_word_2_role,
             object.sword2,
+            view_space_role,
+            view_x,
+            view_y,
+            view_z,
         );
     }
 }

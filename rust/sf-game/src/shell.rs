@@ -59,8 +59,9 @@ use crate::point_field::PointField;
 use crate::score;
 use crate::strings::Strings;
 use crate::vars::{
-    BossEncounter, GameVars, BGF_RESTART, GF_PLAYERDEAD, HARD_HP, PFM_SHADOWS, PLAYER_DEATH_FADE_DELAY_TICKS,
-    PSF2_PLAYERHP0, PSF3_ENGINESND, PSF_STAGE_DAMAGE, PSTF_NOTDIE, SPACE_MODE, STAY_BLACK_INACTIVE,
+    BossEncounter, GameVars, BGF_RESTART, GF_PLAYERDEAD, HARD_HP, PFM_SHADOWS,
+    PLAYER_DEATH_FADE_DELAY_TICKS, PSF2_PLAYERHP0, PSF3_ENGINESND, PSF_STAGE_DAMAGE, PSTF_NOTDIE,
+    SPACE_MODE, STAY_BLACK_INACTIVE,
 };
 use crate::windows::{MapFadeRate, Windows, DISPLAY_BRIGHTNESS_MAX};
 use crate::world::World;
@@ -1641,7 +1642,12 @@ impl Shell {
         if self.game_state == GameState::Playing
             && self.gameplay_entry_phase == GameplayEntryPhase::ActiveLevel
         {
-            self.game.vars.strategy.frame_rate = self.next_gameplay_timing().motion_refreshes;
+            // Retail changes `framerate` after the strategy walk.  Motion for
+            // the scene this tick is about to produce therefore consumes the
+            // value published by the preceding scene boundary.
+            self.game.vars.strategy.frame_rate =
+                gameplay_timing::timing_for_update(self.planets.newmap, self.game.vars.gameframe)
+                    .motion_refreshes;
         }
         // TRANS.ASM runs the background transfer from the previous player
         // roll before `dostrats` advances the current game update.
@@ -3244,6 +3250,14 @@ impl Shell {
         if self.game.vars.freezestrats & 0x01 == 0 {
             self.game.run_strategies();
         }
+        // The source refresh counter is visible with the newly completed
+        // scene even though that value is first consumed by the following
+        // strategy walk.  Keep those two boundaries explicit: the assignment
+        // at `tick` entry feeds motion, while this assignment publishes the
+        // completed scene's semantic state.
+        self.game.vars.strategy.frame_rate =
+            gameplay_timing::timing_for_update(self.planets.newmap, self.game.vars.gameframe)
+                .motion_refreshes;
 
         // ENDSEQ `dostratlist` pins the recap camera lane to the active boss
         // after all strategies have moved it and before `getview` consumes the
@@ -5017,13 +5031,14 @@ mod tests {
 
     #[test]
     fn particles_advance_once_per_completed_scene_and_survive_scene_reinitialization() {
-        use sf_core::particles::{Particle, PARTICLE_CAPACITY, PARTICLE_SCENE_RANDOM_SEED};
         use crate::alien::{AFEXP, ASF_PARTOBJ};
+        use sf_core::particles::{Particle, PARTICLE_CAPACITY, PARTICLE_SCENE_RANDOM_SEED};
         let mut shell = Shell::new();
         shell.game.objs = Objects::init();
         shell.game.vars.freezestrats = 1;
         shell.game.vars.particles_enabled = true;
-        shell.particle_field = ParticleField::from_state([Particle::default(); PARTICLE_CAPACITY], 17);
+        shell.particle_field =
+            ParticleField::from_state([Particle::default(); PARTICLE_CAPACITY], 17);
         let owner = shell.game.objs.alloc().unwrap();
         let object = &mut shell.game.objs.aliens[usize::from(owner)];
         object.worldz = 1024;
@@ -5058,7 +5073,10 @@ mod tests {
         shell.load_presentation_map(sf_map::catalog::map_id::TITLE, true);
         assert_eq!(shell.frame().particle_frame, ParticleFrame::default());
         assert_eq!(shell.particle_field.particles(), &second_pool);
-        assert_eq!(shell.particle_field.random_state(), PARTICLE_SCENE_RANDOM_SEED);
+        assert_eq!(
+            shell.particle_field.random_state(),
+            PARTICLE_SCENE_RANDOM_SEED
+        );
     }
 
     #[test]
@@ -5129,22 +5147,65 @@ mod tests {
     }
 
     #[test]
+    fn gameplay_tick_consumes_prior_and_publishes_completed_motion_timing() {
+        const AUDIO_TRANSFER_SCENE: u16 = 187;
+        const PREVIOUS_SCENE: u16 = AUDIO_TRANSFER_SCENE - 1;
+        const STRATEGY_MOTION_REFRESHES: u8 = 4;
+        const PUBLISHED_MOTION_REFRESHES: u8 = 10;
+        const CURRENT_SCENE_PRESENTATION_REFRESHES: u8 = 4;
+
+        fn capture_motion_refreshes(game: &mut Game, object: u16) {
+            game.objs.aliens[usize::from(object)].sbyte4 = game.vars.strategy.frame_rate;
+        }
+
+        let mut shell = into_gameplay();
+        shell.game.vars.gameframe = PREVIOUS_SCENE;
+        let strategy = shell.game.world.register_strategy(capture_motion_refreshes);
+        let observer = shell.game.objs.alloc().expect("timing observer");
+        shell.game.objs.aliens[usize::from(observer)].stratptr = Some(strategy);
+        shell.tick(0);
+
+        assert_eq!(shell.game.vars.gameframe, AUDIO_TRANSFER_SCENE);
+        assert_eq!(
+            shell.game.objs.aliens[usize::from(observer)].sbyte4,
+            STRATEGY_MOTION_REFRESHES,
+            "the strategy walk consumes the prior source boundary",
+        );
+        assert_eq!(
+            shell.game.vars.strategy.frame_rate, PUBLISHED_MOTION_REFRESHES,
+            "the completed scene publishes its newly measured refresh count",
+        );
+        assert_eq!(
+            shell.next_tick_presentation_refreshes(),
+            CURRENT_SCENE_PRESENTATION_REFRESHES,
+            "the completed scene's visible duration remains independent",
+        );
+    }
+
+    #[test]
     fn live_shell_does_not_replay_neutral_death_wait_for_an_alive_player() {
         let mut shell = into_gameplay();
         shell.game.vars.gameframe = gameplay_timing::CORNERIA_CHECKPOINT_RESTART_FRAME;
         shell.game.vars.gameflags &= !GF_PLAYERDEAD;
         shell.game.vars.bgflags &= !BGF_RESTART;
-        let recorded = gameplay_timing::timing_for_update(
-            shell.planets.newmap,
-            shell.game.vars.gameframe,
-        );
+        let recorded =
+            gameplay_timing::timing_for_update(shell.planets.newmap, shell.game.vars.gameframe);
         assert!(recorded.presentation_refreshes > recorded.motion_refreshes);
-        assert_eq!(shell.next_tick_presentation_refreshes(), recorded.motion_refreshes);
+        assert_eq!(
+            shell.next_tick_presentation_refreshes(),
+            recorded.motion_refreshes
+        );
         shell.game.vars.gameflags |= GF_PLAYERDEAD;
-        assert_eq!(shell.next_tick_presentation_refreshes(), recorded.presentation_refreshes);
+        assert_eq!(
+            shell.next_tick_presentation_refreshes(),
+            recorded.presentation_refreshes
+        );
         shell.game.vars.gameflags &= !GF_PLAYERDEAD;
         shell.game.vars.bgflags |= BGF_RESTART;
-        assert_eq!(shell.next_tick_presentation_refreshes(), recorded.presentation_refreshes);
+        assert_eq!(
+            shell.next_tick_presentation_refreshes(),
+            recorded.presentation_refreshes
+        );
     }
 
     fn assert_planet_phase_duration(

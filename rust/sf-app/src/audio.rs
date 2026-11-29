@@ -474,9 +474,7 @@ impl AudioSys {
         for cmd in shell.drain_sound() {
             if std::env::var_os("SF_AUDIO_TRACE").is_some() {
                 let reaches_sound_ring = match cmd {
-                    SoundCmd::PlaySe(id) => {
-                        shell_effect_enabled(id, self.pepper_briefing_sounds)
-                    }
+                    SoundCmd::PlaySe(id) => shell_effect_enabled(id, self.pepper_briefing_sounds),
                     _ => true,
                 };
                 eprintln!(

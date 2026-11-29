@@ -48,6 +48,26 @@ impl CullView {
     }
 }
 
+fn rotate_into_view_space(
+    matrix: [[i16; 3]; 3],
+    view: CullView,
+    world_position: [i16; 3],
+) -> (i16, i16, i16) {
+    let delta_x = world_position[0].wrapping_sub(view.x);
+    let delta_y = world_position[1].wrapping_sub(view.y);
+    let delta_z = world_position[2].wrapping_sub(view.z);
+    sf_core::snes_trig::matrix_rotate_q15(matrix, delta_x, delta_y, delta_z)
+}
+
+/// Exact semantic view-space position consumed by the source placement pass.
+///
+/// This remains ordinary flat domain math; the independent cartridge adapter
+/// reads the completed source draw command and compares the same three values.
+pub fn view_space_position(view: CullView, world_position: [i16; 3]) -> (i16, i16, i16) {
+    let matrix = sf_core::snes_trig::zxy_matrix_q15_fine(view.pitch, view.yaw, view.roll);
+    rotate_into_view_space(matrix, view, world_position)
+}
+
 /// C `FP16_FROM_INT` (src/types.h:44).
 #[inline]
 fn fp16_from_int(i: i32) -> i32 {
@@ -131,10 +151,7 @@ pub fn build_list(
         // afinviewpl/afleftpl and their marioshowview drawlist slot.
         let (rel_x, _, rel_z) = {
             let al = &objs.aliens[idx];
-            let dx = al.worldx.wrapping_sub(view.x);
-            let dy = al.worldy.wrapping_sub(view.y);
-            let dz = al.worldz.wrapping_sub(view.z);
-            sf_core::snes_trig::matrix_rotate_q15(view_matrix, dx, dy, dz)
+            rotate_into_view_space(view_matrix, view, [al.worldx, al.worldy, al.worldz])
         };
         let mut remove_after_draw = false;
         {

@@ -404,7 +404,10 @@ fn main() -> ExitCode {
 
     print_trace("retail", &retail_trace);
     print_trace("native", &native_trace);
-    assert!(portrait_certified, "briefing portrait capture was not reached");
+    assert!(
+        portrait_certified,
+        "briefing portrait capture was not reached"
+    );
     println!(
         "briefing_portrait certified_pixels={} first_divergence=none",
         PEPPER_CAPTURE_WIDTH * PEPPER_CAPTURE_HEIGHT
