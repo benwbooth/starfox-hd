@@ -161,7 +161,7 @@
           version = "0.1.0";
           src = pkgs.lib.cleanSourceWith {
             src = ./.;
-            filter = path: type: !(pkgs.lib.hasInfix "/target" path) && baseNameOf path != "result";
+            filter = path: type: !(type == "directory" && baseNameOf path == "target") && baseNameOf path != "result";
           };
           inherit cargoDeps;
           cargoRoot = "rust";
