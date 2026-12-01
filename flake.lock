@@ -34,10 +34,24 @@
         "type": "github"
       }
     },
+    "reference": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1783112679,
+        "narHash": "sha256-RZJrB0pwavMBwYhojL3sULxXykZXd6DZnoet5E0ZQdQ=",
+        "path": "/home/ben/src/starfox-hd/reference/ultrastarfox/SF",
+        "type": "path"
+      },
+      "original": {
+        "path": "/home/ben/src/starfox-hd/reference/ultrastarfox/SF",
+        "type": "path"
+      }
+    },
     "root": {
       "inputs": {
         "flake-utils": "flake-utils",
-        "nixpkgs": "nixpkgs"
+        "nixpkgs": "nixpkgs",
+        "reference": "reference"
       }
     },
     "systems": {
